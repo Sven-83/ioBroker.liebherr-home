@@ -1,10 +1,12 @@
 /*
  * Modal dialog over the whole VIS page (portal into document.body, so no widget frame clips it).
  * Closes with the X, a click on the backdrop and Escape. Below 500 px it becomes a full-screen sheet.
+ * In the narrow mode of the iPhone app (../schmal.ts) the sheet sits in the part of the page that is on screen.
  */
 import React from 'react';
 import { createPortal } from 'react-dom';
 
+import { meldeFenster, schmalAbonnieren, schmalJetzt, type SchmalLage, schmalRahmen } from '../schmal';
 import { colors, fonts } from '../theme';
 
 export interface DialogProps {
@@ -17,12 +19,13 @@ export interface DialogProps {
     children: React.ReactNode;
 }
 
-export class Dialog extends React.Component<DialogProps, { narrow: boolean }> {
+export class Dialog extends React.Component<DialogProps, { narrow: boolean; schmal: SchmalLage | null }> {
     private closeButton = React.createRef<HTMLButtonElement>();
+    private abmelden: (() => void) | null = null;
 
     constructor(props: DialogProps) {
         super(props);
-        this.state = { narrow: Dialog.isNarrow() };
+        this.state = { narrow: Dialog.isNarrow(), schmal: schmalJetzt() };
     }
 
     private static isNarrow(): boolean {
@@ -32,12 +35,26 @@ export class Dialog extends React.Component<DialogProps, { narrow: boolean }> {
     componentDidMount(): void {
         document.addEventListener('keydown', this.onKeyDown);
         window.addEventListener('resize', this.onResize);
+        this.abmelden = schmalAbonnieren(() => this.setState({ schmal: schmalJetzt() }));
+        if (this.state.schmal) {
+            meldeFenster(true);
+        }
         this.closeButton.current?.focus();
+    }
+
+    componentDidUpdate(_: DialogProps, prev: { schmal: SchmalLage | null }): void {
+        if (!prev.schmal !== !this.state.schmal) {
+            meldeFenster(!!this.state.schmal);
+        }
     }
 
     componentWillUnmount(): void {
         document.removeEventListener('keydown', this.onKeyDown);
         window.removeEventListener('resize', this.onResize);
+        this.abmelden?.();
+        if (this.state.schmal) {
+            meldeFenster(false);
+        }
     }
 
     private onKeyDown = (e: KeyboardEvent): void => {
@@ -55,7 +72,8 @@ export class Dialog extends React.Component<DialogProps, { narrow: boolean }> {
     };
 
     render(): React.ReactNode {
-        const { narrow } = this.state;
+        const r = this.state.schmal ? schmalRahmen(this.state.schmal, [window.innerWidth, window.innerHeight]) : null;
+        const narrow = this.state.narrow || !!r;
         return createPortal(
             <div
                 style={{
@@ -90,16 +108,30 @@ export class Dialog extends React.Component<DialogProps, { narrow: boolean }> {
                     aria-modal="true"
                     aria-label={this.props.title}
                     style={{
-                        position: 'relative',
+                        ...(r
+                            ? {
+                                  position: 'absolute',
+                                  left: r.left,
+                                  top: r.top,
+                                  width: r.width,
+                                  height: r.height,
+                                  transform: `scale(${r.zoom})`,
+                                  transformOrigin: '0 0',
+                                  borderRadius: 22,
+                                  border: `1px solid ${colors.border}`,
+                              }
+                            : {
+                                  position: 'relative',
+                                  width: narrow ? '100%' : 'min(660px, calc(100vw - 32px))',
+                                  height: narrow ? '100%' : undefined,
+                                  maxHeight: narrow ? '100%' : 'calc(100vh - 32px)',
+                                  border: narrow ? 'none' : `1px solid ${colors.border}`,
+                                  borderRadius: narrow ? 0 : 22,
+                              }),
                         boxSizing: 'border-box',
-                        width: narrow ? '100%' : 'min(660px, calc(100vw - 32px))',
-                        height: narrow ? '100%' : undefined,
-                        maxHeight: narrow ? '100%' : 'calc(100vh - 32px)',
                         display: 'flex',
                         flexDirection: 'column',
                         background: colors.dialog,
-                        border: narrow ? 'none' : `1px solid ${colors.border}`,
-                        borderRadius: narrow ? 0 : 22,
                         overflow: 'hidden',
                     }}
                 >
