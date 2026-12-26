@@ -152,6 +152,7 @@ from other Liebherr adapters.
 -->
 ### **WORK IN PROGRESS**
 * (Sven-83) widget variant "compact" (about 240 x 88) for dashboards with small tiles
+* (Sven-83) the dialog closes after the idle time of a return widget (vis-2-widgets-zuhause) on the dashboard
 
 ### 0.2.2 (2026-10-25)
 * (Sven-83) the widget tile scales with its size in VIS-2 (smaller or larger tiles)

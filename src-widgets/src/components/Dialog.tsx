@@ -1,11 +1,13 @@
 /*
  * Modal dialog over the whole VIS page (portal into document.body, so no widget frame clips it).
  * Closes with the X, a click on the backdrop and Escape. Below 500 px it becomes a full-screen sheet.
+ * After the idle time of the dashboard it closes by itself, if a return widget is there (../ebene.ts).
  * In the narrow mode of the iPhone app (../schmal.ts) the sheet sits in the part of the page that is on screen.
  */
 import React from 'react';
 import { createPortal } from 'react-dom';
 
+import { ebeneId, meldeEbene } from '../ebene';
 import { meldeFenster, schmalAbonnieren, schmalJetzt, type SchmalLage, schmalRahmen } from '../schmal';
 import { colors, fonts } from '../theme';
 
@@ -22,6 +24,7 @@ export interface DialogProps {
 export class Dialog extends React.Component<DialogProps, { narrow: boolean; schmal: SchmalLage | null }> {
     private closeButton = React.createRef<HTMLButtonElement>();
     private abmelden: (() => void) | null = null;
+    private ebene = ebeneId();
 
     constructor(props: DialogProps) {
         super(props);
@@ -39,6 +42,7 @@ export class Dialog extends React.Component<DialogProps, { narrow: boolean; schm
         if (this.state.schmal) {
             meldeFenster(true);
         }
+        meldeEbene(this.ebene, true, () => this.props.onClose());
         this.closeButton.current?.focus();
     }
 
@@ -52,6 +56,7 @@ export class Dialog extends React.Component<DialogProps, { narrow: boolean; schm
         document.removeEventListener('keydown', this.onKeyDown);
         window.removeEventListener('resize', this.onResize);
         this.abmelden?.();
+        meldeEbene(this.ebene, false);
         if (this.state.schmal) {
             meldeFenster(false);
         }
