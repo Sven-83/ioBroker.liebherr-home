@@ -2,13 +2,15 @@
  * Narrow mode for the dialog (iPhone web app that shows the VIS page zoomed in on one area): the app tells
  * the page by postMessage which part is on screen and the zoom. The dialog then sits inside that part in phone
  * size, as the narrow sheet. Without a message nothing changes. Only layout hints arrive; nothing is written.
- * Message: { typ: 'zuhause-schmal', an: boolean, sicht: [x, y, w, h] (page px), massstab: screen px per page px }
+ * Message: { typ: 'zuhause-schmal', an: boolean, sicht: [x, y, w, h] (page px), massstab: screen px per page px,
+ *            ecke?: [w, h] (screen px) taken by clock and signal at the top right of the visible part }
  * While the dialog is open in narrow mode it answers { typ: 'zuhause-fenster', offen: true | false }.
  */
 
 export interface SchmalLage {
     sicht: [number, number, number, number];
     massstab: number;
+    ecke?: [number, number];
 }
 
 export interface SchmalRahmen {
@@ -18,6 +20,8 @@ export interface SchmalRahmen {
     width: number;
     height: number;
     zoom: number;
+    /** corner to keep clear, from the top right of the dialog; null = none */
+    ecke: [number, number] | null;
 }
 
 const RAND = 10;
@@ -47,7 +51,12 @@ export function leseSchmal(data: unknown): SchmalLage | null | undefined {
     if (!zahl(d.massstab) || d.massstab < 0.2 || d.massstab > 4) {
         return null;
     }
-    return { sicht: [s[0], s[1], s[2], s[3]], massstab: d.massstab };
+    const lage: SchmalLage = { sicht: [s[0], s[1], s[2], s[3]], massstab: d.massstab };
+    const e = d.ecke;
+    if (Array.isArray(e) && e.length === 2 && e.every(zahl) && e[0] > RAND && e[1] > RAND) {
+        lage.ecke = [e[0], e[1]];
+    }
+    return lage;
 }
 
 /**
@@ -68,6 +77,7 @@ export function schmalRahmen(lage: SchmalLage, seite: [number, number]): SchmalR
         width: Math.max(0, (x1 - x0) * s - 2 * RAND),
         height: Math.max(0, (y1 - y0) * s - 2 * RAND),
         zoom: 1 / s,
+        ecke: lage.ecke ? [lage.ecke[0] - RAND, lage.ecke[1] - RAND] : null,
     };
 }
 

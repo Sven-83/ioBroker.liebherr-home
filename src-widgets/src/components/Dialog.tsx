@@ -104,7 +104,7 @@ export class Dialog extends React.Component<DialogProps, { narrow: boolean; schm
                         position: 'absolute',
                         inset: 0,
                         border: 'none',
-                        background: 'rgba(5, 10, 7, 0.72)',
+                        background: r ? 'rgba(10, 10, 12, 0.94)' : 'rgba(5, 10, 7, 0.72)',
                         cursor: 'pointer',
                     }}
                 />
@@ -144,9 +144,13 @@ export class Dialog extends React.Component<DialogProps, { narrow: boolean; schm
                         style={{
                             display: 'flex',
                             justifyContent: 'space-between',
-                            alignItems: 'center',
+                            alignItems: r ? 'flex-start' : 'center',
                             gap: 12,
-                            padding: narrow ? '18px 16px 12px' : '28px 28px 0',
+                            // phone: title and close button beside the clock, the content below it in full width
+                            padding: narrow ? `18px ${16 + (r?.ecke?.[0] ?? 0)}px 12px 16px` : '28px 28px 0',
+                            minHeight: r?.ecke ? r.ecke[1] : undefined,
+                            boxSizing: 'border-box',
+                            flex: 'none',
                         }}
                     >
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>

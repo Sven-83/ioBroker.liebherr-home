@@ -30,6 +30,7 @@ import {
     type ValueLike,
     type Zone,
 } from './model';
+import { schmalJetzt } from './schmal';
 import { colors, ensureFonts, fonts } from './theme';
 
 /** Adapter: 0.5 s debounce + readback after 2 s and, if needed, 8 s (~10.5 s) plus requests */
@@ -431,6 +432,7 @@ export default class LiebherrDevice extends (window.visRxWidget as typeof VisRxW
                             labelDown={LiebherrDevice.t('lower')}
                             labelUp={LiebherrDevice.t('raise')}
                             pending={sp.id in this.state.lhPending}
+                            wide={schmalJetzt() !== null}
                         />
                     ) : null}
                 </div>
@@ -504,7 +506,8 @@ export default class LiebherrDevice extends (window.visRxWidget as typeof VisRxW
                         <div
                             style={{
                                 display: 'grid',
-                                gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))',
+                                // a single function takes the whole width on the phone
+                                gridTemplateColumns: `repeat(${schmalJetzt() ? 'auto-fit' : 'auto-fill'}, minmax(150px, 1fr))`,
                                 gap: 10,
                             }}
                         >

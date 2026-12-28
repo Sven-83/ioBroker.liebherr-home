@@ -43,6 +43,8 @@ export interface StepperProps {
     labelDown: string;
     labelUp: string;
     pending: boolean;
+    /** phone: buttons and value share the whole width */
+    wide?: boolean;
 }
 
 export function Stepper(props: StepperProps): React.JSX.Element {
@@ -53,7 +55,8 @@ export function Stepper(props: StepperProps): React.JSX.Element {
             disabled={!enabled}
             onClick={onClick}
             style={{
-                width: 56,
+                width: props.wide ? undefined : 56,
+                flex: props.wide ? 1 : undefined,
                 height: 56,
                 borderRadius: 14,
                 border: `1px solid ${colors.border}`,
@@ -70,9 +73,17 @@ export function Stepper(props: StepperProps): React.JSX.Element {
         </button>
     );
     return (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 14, flex: props.wide ? '1 1 100%' : undefined }}>
             {button(props.labelDown, '−', props.canDown, props.onDown)}
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', minWidth: 84 }}>
+            <div
+                style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    minWidth: 84,
+                    flex: props.wide ? 1 : undefined,
+                }}
+            >
                 <span
                     aria-live="polite"
                     style={{
