@@ -9,6 +9,7 @@ import {
     AbortedError,
     DeviceUnreachableError,
     KeyRejectedError,
+    NetworkError,
     RateLimitedError,
     describeError,
 } from './lib/api/errors';
@@ -38,6 +39,8 @@ class LiebherrHome extends utils.Adapter {
     private readonly streams = new Map<string, SseStream>();
     private readonly openStreams = new Set<string>();
     private realtimeState: boolean | undefined;
+    /** The last polling cycle got no answer; the open streams alone show that the cloud is there */
+    private pollUnanswered = false;
     private keyRejected = false;
     private unloading = false;
     private readonly failures = new FailureLog();
@@ -125,6 +128,8 @@ class LiebherrHome extends utils.Adapter {
     /**
      * One polling cycle: device list (discovery), then the controls of every device.
      * With real-time updates enabled the SSE streams deliver changes; polling stays as resync.
+     * The HomeAPI sometimes leaves requests unanswered while the streams keep delivering. The connection
+     * counts as lost only when the streams are gone as well.
      */
     private async poll(): Promise<void> {
         this.timer = undefined;
@@ -135,6 +140,7 @@ class LiebherrHome extends utils.Adapter {
         try {
             const devices = await client.getDevices();
             const keys = await store.syncDevices(devices);
+            this.pollUnanswered = false;
             const outage = this.failures.recovered(Date.now());
             if (outage !== undefined) {
                 this.log.info(`Connection to the Liebherr HomeAPI restored after ${formatDuration(outage)}`);
@@ -144,11 +150,15 @@ class LiebherrHome extends utils.Adapter {
             await this.setConnected(true);
             await this.markMissingDevices(store, keys);
 
-            for (const key of keys) {
-                await this.pollDevice(client, store, key);
-            }
-            if (this.config.useSse) {
-                this.syncStreams(client, store, keys);
+            try {
+                for (const key of keys) {
+                    await this.pollDevice(client, store, key);
+                }
+            } finally {
+                // also after an unanswered read: the first event of a stream brings all controls
+                if (this.config.useSse && !this.unloading && !this.keyRejected) {
+                    this.syncStreams(client, store, keys);
+                }
             }
             this.retrySeconds = RETRY_START_S;
             this.schedule(this.pollSeconds);
@@ -156,19 +166,33 @@ class LiebherrHome extends utils.Adapter {
             if (error instanceof AbortedError || this.unloading) {
                 return;
             }
-            await this.setConnected(false);
             if (error instanceof KeyRejectedError) {
                 await this.onKeyRejected(error.message);
                 return;
             }
+            this.pollUnanswered = error instanceof NetworkError;
+            if (this.pollUnanswered && this.allStreamsOpen()) {
+                const delay = this.retrySeconds;
+                this.log.debug(`${describeError(error)} - real-time updates keep running, retrying in ${delay} s`);
+                this.scheduleRetry(delay);
+                return;
+            }
+            await this.setConnected(false);
             const requested = error instanceof RateLimitedError ? Math.ceil((error.retryAfterMs ?? 0) / 1000) : 0;
             const delay = Math.max(this.retrySeconds, requested);
             // first failure of an outage as warning, repeats only in the debug log
             const level = this.failures.failed(Date.now());
             this.log[level](`${describeError(error)} - retrying in ${delay} s`);
-            this.schedule(delay);
-            this.retrySeconds = Math.min(this.retrySeconds * 2, this.pollSeconds);
+            this.scheduleRetry(delay);
         }
+    }
+
+    /**
+     * @param delay - Seconds until the retry; the one after that waits twice as long
+     */
+    private scheduleRetry(delay: number): void {
+        this.schedule(delay);
+        this.retrySeconds = Math.min(this.retrySeconds * 2, this.pollSeconds);
     }
 
     /**
@@ -288,13 +312,36 @@ class LiebherrHome extends utils.Adapter {
         this.openStreams.clear();
     }
 
+    /** Every device has an open stream (a silent one is closed by its watchdog) */
+    private allStreamsOpen(): boolean {
+        return this.streams.size > 0 && this.openStreams.size === this.streams.size;
+    }
+
     /** info.realtime: true while the streams of all devices are open */
     private async updateRealtime(): Promise<void> {
-        const realtime = this.streams.size > 0 && this.openStreams.size === this.streams.size;
-        if (this.realtimeState !== realtime && !this.unloading) {
-            this.realtimeState = realtime;
-            await this.setState('info.realtime', realtime, true);
+        const realtime = this.allStreamsOpen();
+        if (this.realtimeState === realtime || this.unloading) {
+            return;
         }
+        const wasOpen = this.realtimeState === true;
+        this.realtimeState = realtime;
+        await this.setState('info.realtime', realtime, true);
+        // while the polls get no answer the streams alone decide about the connection
+        if (!this.pollUnanswered || this.keyRejected || this.allStreamsOpen() !== realtime) {
+            return;
+        }
+        if (realtime) {
+            const outage = this.failures.recovered(Date.now());
+            if (outage !== undefined) {
+                this.log.info(
+                    `Connection to the Liebherr HomeAPI restored after ${formatDuration(outage)} (real-time updates)`,
+                );
+            }
+        } else if (wasOpen) {
+            const level = this.failures.failed(Date.now());
+            this.log[level]('Real-time updates lost and the Liebherr HomeAPI leaves requests unanswered');
+        }
+        await this.setConnected(realtime);
     }
 
     /**

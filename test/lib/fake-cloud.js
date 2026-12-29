@@ -51,7 +51,7 @@ function applyCommand(control, name, body) {
 /**
  * Starts the fake cloud on a free loopback port
  *
- * @param {{ spec?: boolean }} [options]
+ * @param {{ spec?: boolean, hang?: '' | 'controls' | 'all' }} [options]
  */
 async function startFakeCloud(options = {}) {
     const devices = options.spec
@@ -71,6 +71,9 @@ async function startFakeCloud(options = {}) {
     /** deviceId -> open SSE responses */
     const streams = new Map();
     const commands = [];
+    /** '' = answers, 'controls' = reads of controls hang, 'all' = every request hangs (open streams stay) */
+    let hang = options.hang ?? '';
+    let hanging = 0;
 
     const sendEvent = (res, list) => res.write(`event:device-update\ndata:${JSON.stringify(list)}\n\n`);
 
@@ -84,6 +87,11 @@ async function startFakeCloud(options = {}) {
         const json = (status, body) =>
             res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
 
+        const isControls = /^\/v1\/devices\/[^/]+\/controls/.test(url.pathname);
+        if (hang === 'all' || (hang === 'controls' && isControls)) {
+            hanging++; // like the real API since 12/2026: accepted, never answered
+            return;
+        }
         if (req.method === 'GET' && url.pathname === '/v1/devices') {
             json(200, devices);
             return;
@@ -95,7 +103,12 @@ async function startFakeCloud(options = {}) {
             const open = streams.get(sse[1]) ?? new Set();
             open.add(res);
             streams.set(sse[1], open);
-            req.on('close', () => open.delete(res));
+            // heartbeat of the real API, without it the watchdog of the adapter closes the stream
+            const heartbeat = setInterval(() => res.write(':keep-alive\n\n'), 30_000);
+            res.on('close', () => {
+                clearInterval(heartbeat);
+                open.delete(res);
+            });
             return;
         }
         const m = /^\/v1\/devices\/([^/]+)\/controls(?:\/([a-z]+))?$/.exec(url.pathname);
@@ -157,6 +170,12 @@ async function startFakeCloud(options = {}) {
                 );
             }
         },
+        /** @param {'' | 'controls' | 'all'} mode */
+        setHang: mode => (hang = mode),
+        /** Number of requests left unanswered so far */
+        hanging: () => hanging,
+        /** Ends all open SSE streams */
+        dropStreams: () => streams.forEach(open => open.forEach(res => res.end())),
         /** Number of open SSE streams */
         openStreams: () => [...streams.values()].reduce((n, s) => n + s.size, 0),
         close: () =>

@@ -158,6 +158,57 @@ tests.integration(path.join(__dirname, '..'), {
             });
         });
 
+        // The real API leaves reads unanswered since 27.12.2026 while the streams keep delivering
+        suite('Unanswered reads', getHarness => {
+            let harness;
+            let cloud;
+            const stateOf = id => harness.states.getState(`${NS}.${id}`);
+            const stateVal = async id => (await stateOf(id))?.val;
+
+            before(async function () {
+                this.timeout(60_000);
+                harness = getHarness();
+                cloud = await startFakeCloud({ hang: 'controls' });
+                await harness.changeAdapterConfig('liebherr-home', {
+                    native: { apiKey: cloud.apiKey, deviceSalt: SALT, pollInterval: 300, useSse: true },
+                });
+                await harness.startAdapterAndWait(false, { LIEBHERR_HOME_TEST_BASE_URL: cloud.baseUrl });
+            });
+
+            after(async () => {
+                await cloud?.close();
+            });
+
+            it('starts the streams although the first poll hangs and gets the values from them', async function () {
+                this.timeout(40_000);
+                await waitFor(async () => (await stateVal('info.realtime')) === true, 'info.realtime', 30_000);
+                await waitFor(async () => (await stateVal('info.connection')) === true, 'info.connection');
+                const ids = await harness.dbConnection.getStateIDs(`${NS}.*`);
+                const id = ids.find(i => /\.fridge_[0-9a-f]{8}\.zones\.0\.temperature$/.test(i));
+                expect(id, 'fridge temperature').to.be.a('string');
+                await waitFor(async () => (await harness.states.getState(id))?.val === 3, 'temperature');
+            });
+
+            it('stays connected while a later poll hangs', async function () {
+                this.timeout(110_000);
+                cloud.setHang('all');
+                const before = await stateOf('info.connection');
+                const count = cloud.hanging();
+                await waitFor(() => cloud.hanging() >= count + 2, 'both tries of the next poll', 80_000);
+                await new Promise(resolve => setTimeout(resolve, 12_000));
+                const state = await stateOf('info.connection');
+                expect(state.val).to.equal(true);
+                expect(state.lc, 'no change in between').to.equal(before.lc);
+            });
+
+            it('is disconnected when the streams are gone as well', async function () {
+                this.timeout(25_000);
+                cloud.dropStreams();
+                await waitFor(async () => (await stateVal('info.connection')) === false, 'disconnected');
+                expect(await stateVal('info.realtime')).to.equal(false);
+            });
+        });
+
         // Controls known only from the OpenAPI spec (audit N10) - no real hardware behind this
         suite('Spec-only controls', getHarness => {
             let harness;

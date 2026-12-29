@@ -91,7 +91,7 @@ serial number. It stays the same as long as the instance exists; a new instance 
 
 **`raw.*`** – controls of unknown type as JSON (read-only).
 
-**Instance states:** `info.connection` (HomeAPI reachable, key accepted) and `info.realtime` (event streams of all appliances open).
+**Instance states:** `info.connection` (HomeAPI reachable, key accepted; stays true while the event streams of all appliances deliver) and `info.realtime` (event streams of all appliances open).
 
 #### Commands
 Commands are checked before they are sent (range, whole degrees, allowed modes). Invalid values are not sent;
@@ -152,6 +152,7 @@ from other Liebherr adapters.
 -->
 ### **WORK IN PROGRESS**
 * (Sven-83) a read that the HomeAPI leaves unanswered is repeated once before the connection counts as lost
+* (Sven-83) `info.connection` stays true while the real-time streams deliver, even if the HomeAPI leaves reads unanswered
 * (Sven-83) widget variant "compact" (about 240 x 88) for dashboards with small tiles
 * (Sven-83) the dialog closes after the idle time of a return widget (vis-2-widgets-zuhause) on the dashboard
 
