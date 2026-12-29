@@ -151,6 +151,7 @@ from other Liebherr adapters.
     ### **WORK IN PROGRESS**
 -->
 ### **WORK IN PROGRESS**
+* (Sven-83) a read that the HomeAPI leaves unanswered is repeated once before the connection counts as lost
 * (Sven-83) widget variant "compact" (about 240 x 88) for dashboards with small tiles
 * (Sven-83) the dialog closes after the idle time of a return widget (vis-2-widgets-zuhause) on the dashboard
 

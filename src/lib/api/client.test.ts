@@ -165,6 +165,74 @@ describe('api/client', () => {
         expect((error as Error).message).to.include('Timeout');
     });
 
+    it('repeats a hanging read once', async () => {
+        let calls = 0;
+        const client = new HomeApiClient('KEY', {
+            fetch: (url, init) => (++calls === 1 ? hanging(url, init) : answer(200, [])(url, init)),
+            firstTryTimeoutMs: 10,
+        });
+
+        expect(await client.getDevices()).to.deep.equal([]);
+        expect(calls).to.equal(2);
+    });
+
+    it('repeats a read whose body hangs', async () => {
+        let calls = 0;
+        const client = new HomeApiClient('KEY', {
+            fetch: (url, init) => {
+                if (++calls > 1) {
+                    return answer(200, [])(url, init);
+                }
+                const body = new ReadableStream({
+                    start: c => init?.signal?.addEventListener('abort', () => c.error(init.signal?.reason)),
+                });
+                return Promise.resolve(new Response(body, { status: 200 }));
+            },
+            firstTryTimeoutMs: 10,
+        });
+
+        expect(await client.getDevices()).to.deep.equal([]);
+        expect(calls).to.equal(2);
+    });
+
+    it('gives up after two hanging reads', async () => {
+        let calls = 0;
+        const client = new HomeApiClient('KEY', {
+            fetch: (url, init) => {
+                calls++;
+                return hanging(url, init);
+            },
+            timeoutMs: 20,
+            firstTryTimeoutMs: 10,
+        });
+
+        const error = await rejection(client.getDevices());
+
+        expect(error).to.be.instanceOf(NetworkError);
+        expect(describeError(error)).to.contain('Timeout after 20 ms');
+        expect(calls).to.equal(2);
+    });
+
+    it('never repeats commands and answered errors', async () => {
+        let posts = 0;
+        const client = new HomeApiClient('KEY', {
+            fetch: (url, init) => {
+                posts++;
+                return hanging(url, init);
+            },
+            timeoutMs: 10,
+        });
+        expect(await rejection(client.postControl('00.000.000.0', 'supercool', { value: true }))).to.be.instanceOf(
+            NetworkError,
+        );
+        expect(posts).to.equal(1);
+
+        const calls: { url: string; init?: RequestInit }[] = [];
+        const limited = new HomeApiClient('KEY', { fetch: answer(429, '', calls) });
+        expect(await rejection(limited.getDevices())).to.be.instanceOf(RateLimitedError);
+        expect(calls).to.have.length(1);
+    });
+
     it('aborts running requests on close', async () => {
         const client = new HomeApiClient('K', { fetch: hanging });
 

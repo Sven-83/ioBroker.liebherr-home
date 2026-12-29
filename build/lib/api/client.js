@@ -19,6 +19,7 @@ var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: tru
 var client_exports = {};
 __export(client_exports, {
   BASE_URL: () => BASE_URL,
+  FIRST_TRY_TIMEOUT_MS: () => FIRST_TRY_TIMEOUT_MS,
   HTTP_TIMEOUT_MS: () => HTTP_TIMEOUT_MS,
   HomeApiClient: () => HomeApiClient,
   MAX_RETRY_AFTER_MS: () => MAX_RETRY_AFTER_MS,
@@ -30,6 +31,7 @@ var import_redact = require("../util/redact");
 var import_errors = require("./errors");
 const BASE_URL = "https://home-api.smartdevice.liebherr.com";
 const HTTP_TIMEOUT_MS = 1e4;
+const FIRST_TRY_TIMEOUT_MS = 5e3;
 function normalizeApiKey(key) {
   return typeof key === "string" ? key.replace(/[\u0000-\u001f\u007f\s]/g, "") : "";
 }
@@ -38,17 +40,19 @@ class HomeApiClient {
   fetchFn;
   baseUrl;
   timeoutMs;
+  firstTryTimeoutMs;
   shutdown = new AbortController();
   /**
    * @param apiKey - Normalised API key from the SmartDevice app
    * @param options - Optional settings
    */
   constructor(apiKey, options = {}) {
-    var _a, _b, _c;
+    var _a, _b, _c, _d;
     this.apiKey = apiKey;
     this.fetchFn = (_a = options.fetch) != null ? _a : ((input, init) => fetch(input, init));
     this.baseUrl = (_b = options.baseUrl) != null ? _b : BASE_URL;
     this.timeoutMs = (_c = options.timeoutMs) != null ? _c : HTTP_TIMEOUT_MS;
+    this.firstTryTimeoutMs = Math.min((_d = options.firstTryTimeoutMs) != null ? _d : FIRST_TRY_TIMEOUT_MS, this.timeoutMs);
   }
   /** All devices of the household (GET /v1/devices) */
   async getDevices() {
@@ -94,7 +98,8 @@ class HomeApiClient {
       `${devicePath(deviceId)}/controls/${controlPath(control)}`,
       "application/json",
       AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(this.timeoutMs)]),
-      body
+      body,
+      this.timeoutMs
     );
     await this.checkStatus(response, true);
     await ((_a = response.body) == null ? void 0 : _a.cancel().catch(() => void 0));
@@ -121,17 +126,37 @@ class HomeApiClient {
     this.shutdown.abort();
   }
   /**
+   * Reads JSON; a read that hangs or breaks is tried once more before the cloud counts as offline.
+   * Commands (POST) are never repeated.
+   *
    * @param path - Path below the base URL
    * @param devicePath - 404 means "device not reachable" on device paths
    */
   async getJson(path, devicePath2 = false) {
-    const response = await this.send(
-      path,
-      "application/json",
-      AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(this.timeoutMs)])
-    );
+    try {
+      return await this.getJsonOnce(path, devicePath2, this.firstTryTimeoutMs);
+    } catch (error) {
+      if (!(error instanceof import_errors.NetworkError)) {
+        throw error;
+      }
+      return this.getJsonOnce(path, devicePath2, this.timeoutMs);
+    }
+  }
+  /**
+   * @param path - Path below the base URL
+   * @param devicePath - 404 means "device not reachable" on device paths
+   * @param timeoutMs - Timeout of this try, covers the body as well
+   */
+  async getJsonOnce(path, devicePath2, timeoutMs) {
+    const signal = AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(timeoutMs)]);
+    const response = await this.send(path, "application/json", signal, void 0, timeoutMs);
     await this.checkStatus(response, devicePath2);
-    const text = await response.text();
+    let text;
+    try {
+      text = await response.text();
+    } catch (error) {
+      throw this.mapFailure(error, timeoutMs);
+    }
     try {
       return JSON.parse(text);
     } catch {
@@ -145,8 +170,9 @@ class HomeApiClient {
    * @param accept - Accept header
    * @param signal - Abort signal (shutdown, timeout, caller)
    * @param body - JSON body - turns the request into a POST
+   * @param timeoutMs - Timeout behind the signal, for the error message
    */
-  async send(path, accept, signal, body) {
+  async send(path, accept, signal, body, timeoutMs = this.timeoutMs) {
     if (this.shutdown.signal.aborted) {
       throw new import_errors.AbortedError();
     }
@@ -162,14 +188,21 @@ class HomeApiClient {
         signal
       });
     } catch (error) {
-      if (this.shutdown.signal.aborted) {
-        throw new import_errors.AbortedError();
-      }
-      if (error instanceof Error && error.name === "TimeoutError") {
-        throw new import_errors.NetworkError(`Timeout after ${this.timeoutMs} ms`);
-      }
-      throw new import_errors.NetworkError((0, import_errors.describeError)(error));
+      throw this.mapFailure(error, timeoutMs);
     }
+  }
+  /**
+   * @param error - Failure of fetch or of reading the body
+   * @param timeoutMs - Timeout of the request
+   */
+  mapFailure(error, timeoutMs) {
+    if (this.shutdown.signal.aborted) {
+      return new import_errors.AbortedError();
+    }
+    if (error instanceof Error && error.name === "TimeoutError") {
+      return new import_errors.NetworkError(`Timeout after ${timeoutMs} ms`);
+    }
+    return new import_errors.NetworkError((0, import_errors.describeError)(error));
   }
   /**
    * Throws the matching error class for every non-2xx answer.
@@ -241,6 +274,7 @@ function errorMessage(text) {
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
   BASE_URL,
+  FIRST_TRY_TIMEOUT_MS,
   HTTP_TIMEOUT_MS,
   HomeApiClient,
   MAX_RETRY_AFTER_MS,

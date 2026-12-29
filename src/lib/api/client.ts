@@ -23,6 +23,9 @@ export const BASE_URL = 'https://home-api.smartdevice.liebherr.com';
 /** Timeout per request in ms */
 export const HTTP_TIMEOUT_MS = 10_000;
 
+/** Timeout of the first try of a read; the API sometimes leaves single requests unanswered */
+export const FIRST_TRY_TIMEOUT_MS = 5_000;
+
 /** Settings of the client */
 export interface HomeApiClientOptions {
     /** fetch implementation, defaults to the global fetch */
@@ -31,6 +34,8 @@ export interface HomeApiClientOptions {
     baseUrl?: string;
     /** Timeout per request in ms */
     timeoutMs?: number;
+    /** Timeout of the first try of a read in ms */
+    firstTryTimeoutMs?: number;
 }
 
 /**
@@ -51,6 +56,7 @@ export class HomeApiClient {
     private readonly fetchFn: FetchFn;
     private readonly baseUrl: string;
     private readonly timeoutMs: number;
+    private readonly firstTryTimeoutMs: number;
     private readonly shutdown = new AbortController();
 
     /**
@@ -62,6 +68,7 @@ export class HomeApiClient {
         this.fetchFn = options.fetch ?? ((input, init) => fetch(input, init));
         this.baseUrl = options.baseUrl ?? BASE_URL;
         this.timeoutMs = options.timeoutMs ?? HTTP_TIMEOUT_MS;
+        this.firstTryTimeoutMs = Math.min(options.firstTryTimeoutMs ?? FIRST_TRY_TIMEOUT_MS, this.timeoutMs);
     }
 
     /** All devices of the household (GET /v1/devices) */
@@ -112,6 +119,7 @@ export class HomeApiClient {
             'application/json',
             AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(this.timeoutMs)]),
             body,
+            this.timeoutMs,
         );
         await this.checkStatus(response, true);
         await response.body?.cancel().catch(() => undefined);
@@ -141,17 +149,38 @@ export class HomeApiClient {
     }
 
     /**
+     * Reads JSON; a read that hangs or breaks is tried once more before the cloud counts as offline.
+     * Commands (POST) are never repeated.
+     *
      * @param path - Path below the base URL
      * @param devicePath - 404 means "device not reachable" on device paths
      */
     private async getJson(path: string, devicePath = false): Promise<unknown> {
-        const response = await this.send(
-            path,
-            'application/json',
-            AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(this.timeoutMs)]),
-        );
+        try {
+            return await this.getJsonOnce(path, devicePath, this.firstTryTimeoutMs);
+        } catch (error) {
+            if (!(error instanceof NetworkError)) {
+                throw error;
+            }
+            return this.getJsonOnce(path, devicePath, this.timeoutMs);
+        }
+    }
+
+    /**
+     * @param path - Path below the base URL
+     * @param devicePath - 404 means "device not reachable" on device paths
+     * @param timeoutMs - Timeout of this try, covers the body as well
+     */
+    private async getJsonOnce(path: string, devicePath: boolean, timeoutMs: number): Promise<unknown> {
+        const signal = AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(timeoutMs)]);
+        const response = await this.send(path, 'application/json', signal, undefined, timeoutMs);
         await this.checkStatus(response, devicePath);
-        const text = await response.text();
+        let text: string;
+        try {
+            text = await response.text();
+        } catch (error) {
+            throw this.mapFailure(error, timeoutMs);
+        }
         try {
             return JSON.parse(text);
         } catch {
@@ -166,8 +195,15 @@ export class HomeApiClient {
      * @param accept - Accept header
      * @param signal - Abort signal (shutdown, timeout, caller)
      * @param body - JSON body - turns the request into a POST
+     * @param timeoutMs - Timeout behind the signal, for the error message
      */
-    private async send(path: string, accept: string, signal: AbortSignal, body?: unknown): Promise<Response> {
+    private async send(
+        path: string,
+        accept: string,
+        signal: AbortSignal,
+        body?: unknown,
+        timeoutMs = this.timeoutMs,
+    ): Promise<Response> {
         if (this.shutdown.signal.aborted) {
             throw new AbortedError();
         }
@@ -183,14 +219,22 @@ export class HomeApiClient {
                 signal,
             });
         } catch (error) {
-            if (this.shutdown.signal.aborted) {
-                throw new AbortedError();
-            }
-            if (error instanceof Error && error.name === 'TimeoutError') {
-                throw new NetworkError(`Timeout after ${this.timeoutMs} ms`);
-            }
-            throw new NetworkError(describeError(error));
+            throw this.mapFailure(error, timeoutMs);
         }
+    }
+
+    /**
+     * @param error - Failure of fetch or of reading the body
+     * @param timeoutMs - Timeout of the request
+     */
+    private mapFailure(error: unknown, timeoutMs: number): Error {
+        if (this.shutdown.signal.aborted) {
+            return new AbortedError();
+        }
+        if (error instanceof Error && error.name === 'TimeoutError') {
+            return new NetworkError(`Timeout after ${timeoutMs} ms`);
+        }
+        return new NetworkError(describeError(error));
     }
 
     /**
